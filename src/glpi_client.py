@@ -63,7 +63,7 @@ class GLPIClient:
             "password": self.password,
             "scope": self.scope,
         }
-        response = requests.post(f"{self.base_url}/api.php/token", json=payload, timeout=30)
+        response = requests.post(f"{self.base_url}/api.php/token", data=payload, timeout=30)
         self.last_status_code = response.status_code
         data = self._parse_response(response)
         if response.status_code == 200 and isinstance(data, dict):

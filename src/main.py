@@ -29,12 +29,17 @@ from src.config.pydantic.jwt import decode_glpi_jwt
 from src.config.pydantic.chat import ChatResponse
 from src.config.pydantic.request import PydanticRequestValidationMiddleware
 from src.errors import GLPIConfigError, GLPIError, erro_glpi_por_status, register_error_handlers
-from src.chat_memory import chat_history_engine
+from src.chat_memory import (
+    build_session_id,
+    chat_history_engine,
+    create_chat_memory,
+)
+from src.agent.agent_executor import create_agent_executor
+from src.knowledge_service import ArticlesFetchError, processar_pergunta
 from src.crud import import_cache
 from src.database import engine, init_db
 from src.domain_service import DomainService
 from src.glpi_client import GLPIClient
-from src.knowledge_service import ArticlesFetchError, processar_pergunta
 from src.session_store import session_store
 
 logger = logging.getLogger("glpi_chat_bot")
@@ -320,22 +325,75 @@ def list_users(
     return _call_glpi(context, "users", start=pagination.start, limit=pagination.limit)
 
 
+
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(
-    payload: ChatRequest, context: GLPIAuthContext = Depends(get_glpi_auth_context),
+    payload: ChatRequest,
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
 ) -> dict[str, Any]:
     try:
-        return processar_pergunta(payload.message, context.client)
+        conversation_id = payload.session_id or str(uuid.uuid4())
+
+        # A memória só é ativada quando existe um usuário autenticado.
+        memory = None
+
+        if context.jwt_claims is not None:
+            memory_session_id = build_session_id(
+                context.jwt_claims,
+                conversation_id,
+            )
+            memory = create_chat_memory(memory_session_id)
+
+        knowledge_result = processar_pergunta(
+            payload.message.strip(),
+            context.client,
+       )
+        
+        executor = create_agent_executor(
+            client=context.client,
+            memory=memory,
+            knowledge_result=knowledge_result,
+       )
+
+        result = executor.invoke({
+            "input": payload.message.strip(),
+            **({"chat_history": []} if memory is None else {}),
+        })
+
+        return {
+            "pergunta": knowledge_result["pergunta"],
+            "palavras_chave": knowledge_result["palavras_chave"],
+            "artigos": knowledge_result["artigos"],
+            "total": knowledge_result["total"],
+            "resposta": result["output"],
+            "session_id": conversation_id,
+        }
+
     except requests.Timeout as exc:
-        raise HTTPException(status_code=504, detail="O GLPI demorou para responder à consulta de artigos.") from exc
+        raise HTTPException(
+            status_code=504,
+            detail="O GLPI demorou para responder à consulta.",
+        ) from exc
+
     except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="Não foi possível consultar os artigos no GLPI.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Não foi possível consultar o GLPI.",
+        ) from exc
+
     except ArticlesFetchError as exc:
         status_code = exc.status_code if exc.status_code in {401, 403, 429} else 502
         headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
-        raise HTTPException(status_code=status_code, detail=str(exc), headers=headers) from exc
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(exc),
+            headers=headers,
+        ) from exc
+
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        
 
 
 @app.post("/api/session/identify", response_model=UserIdentificationResponse)
