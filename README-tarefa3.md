@@ -25,12 +25,17 @@ veja o [registro de validação](VALIDACAO-tarefa3.md).
 - Retorno com uma mensagem clara redigida pelo agente LangChain, além da pergunta, palavras-chave, artigos e quantidade. A ordenação considera título, conteúdo e plataforma indicada, como Windows ou macOS.
 - Tratamento de identificação ausente ou inválida, entrada inválida e falhas na consulta ao GLPI.
 
-O agente recebe a pergunta, o histórico recuperado do SQLite e os resultados
-obtidos naquela requisição. O histórico é separado por usuário autenticado e
-`session_id`; o frontend não precisa reenviá-lo. Configure
+O agente recebe a pergunta e o histórico recuperado do SQLite, separado por
+usuário autenticado e `session_id`; o frontend não precisa reenviá-lo. Em
+`/api/chat`, a busca de artigos é feita antes da resposta; em `/api/v1/chat`, o
+agente escolhe entre a ferramenta de conhecimento e as ferramentas somente de
+leitura para chamados em que o usuário autenticado é solicitante, responsável
+técnico ou observador. Configure
 `LANGCHAIN_CHAT_MODEL` no formato `provider:model` e as credenciais exigidas
-pelo provedor escolhido; sem essa configuração, `POST /api/chat` retorna HTTP
-503. Os outros endpoints REST não passam pelo agente. A busca usa os dados
+pelo provedor escolhido; sem essa configuração, `POST /api/chat` e
+`POST /api/v1/chat` retornam HTTP 503. As duas rotas de chat passam pelo agente;
+os demais endpoints REST não. A rota `/api/v1/chat` transmite a mesma mensagem
+gerada pelo agente em eventos SSE. A busca usa os dados
 obtidos na requisição atual, sem cache compartilhado entre usuários. A
 pontuação não representa uma probabilidade de acerto; sinônimos ou perguntas
 muito diferentes do texto da base podem não encontrar um artigo existente.
@@ -41,7 +46,8 @@ correspondentes aos domínios de `data/glpi_cache.json`. Os registros do cache
 são importados de forma idempotente; tokens e campos de credenciais são
 removidos antes da gravação. `src/crud.py` disponibiliza operações genéricas
 de criação, leitura, listagem, atualização e remoção, sem regras de negócio
-por domínio. O endpoint `/api/chat` grava a pergunta e a resposta e recupera o histórico automaticamente.
+por domínio. As rotas de chat gravam a pergunta e a resposta e recuperam o
+histórico automaticamente.
 
 `src/chat_memory.py` usa `SQLChatMessageHistory` e
 `ConversationBufferWindowMemory` para manter as últimas dez mensagens no

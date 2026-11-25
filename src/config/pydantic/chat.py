@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field, field_validator
 
 from src.config.pydantic.base import APIInputModel
-from src.config.pydantic.session import IdentifiedUserData
+from src.config.pydantic.session import ConversationHistory, IdentifiedUserData
 
 
 MAX_MESSAGE_LENGTH = 4_000
@@ -37,6 +37,7 @@ class ChatSessionResponse(BaseModel):
     session_id: str
     session_token: str
     user: IdentifiedUserData
+    conversations: list[ConversationHistory] = Field(default_factory=list)
 
 
 class ChatRequest(APIInputModel):

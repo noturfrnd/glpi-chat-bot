@@ -220,14 +220,17 @@ Confirmado ao vivo:
   `CORS_ALLOWED_ORIGINS` com uma lista de origens separadas por vírgula; ao
   defini-la, a allowlist substitui a regra local.
 
-  Para iniciar uma sessão, omita `Authorization` em `POST /api/chat` e envie a
-  primeira mensagem como `username` ou `username - email`. A API procura o
-  usuário em `cache_users`; se não houver correspondência, consulta
+  Para iniciar uma sessão, omita `Authorization` em `POST /api/chat` ou
+  `POST /api/v1/chat` e envie a primeira mensagem como `username` ou
+  `username - email`. A API procura o usuário em `cache_users`; se não houver
+  correspondência, consulta
   `GET /api.php/v2/Administration/User` e atualiza o cache. Se o e-mail for
   enviado, exige que os dois campos coincidam. Username sem e-mail precisa
-  identificar uma única conta. A API retorna um token local. Esse token precisa acompanhar
-  as próximas chamadas protegidas como `Authorization: Bearer <session_token>`;
-  ele é validado localmente e nunca é encaminhado ao GLPI. O token identifica a
+  identificar uma única conta. A API retorna um token local. Esse token precisa
+  acompanhar as próximas chamadas protegidas como
+  `Authorization: Bearer <session_token>`;
+  ele é validado localmente e nunca é encaminhado ao GLPI. Com esse token,
+  `POST /api/v1/chat` transmite a resposta em eventos SSE. O token identifica a
   sessão, mas o par nome/e-mail não comprova a identidade e o token fica em
   memória até o servidor reiniciar.
 
@@ -240,18 +243,19 @@ Confirmado ao vivo:
   Os corpos de criação de chamados e acompanhamentos têm limites de tamanho.
   `POST /api/chat` valida mensagem (até 4000 caracteres) e aceita um
   `session_id` opcional para a conversa; o histórico não é enviado pelo
-  cliente. A tarefa 3 processa a mensagem,
-  extrai palavras-chave e retorna até três artigos relevantes consultados no
-  GLPI com o JWT obtido pelo servidor usando as credenciais do ambiente. A
-  resposta de identificação contém `session_id`, `session_token` e `user`; a
-  resposta de busca também inclui `message`, redigida pelo agente LangChain
-  com base na pergunta, no histórico persistido recuperado do SQLite e nos
-  resultados do GLPI. A busca também retorna `historico` com as últimas dez
-  mensagens e `session_id`. Os campos `pergunta`, `palavras_chave`, `artigos` e `total` permanecem
-  disponíveis para o frontend. Configure `LANGCHAIN_CHAT_MODEL` no formato
+  cliente. `POST /api/chat` consulta os artigos no GLPI e retorna JSON com
+  `message`, `historico`, `session_id`, `pergunta`, `palavras_chave`, `artigos`
+  e `total`. `POST /api/v1/chat` usa o agente para escolher entre pesquisar a
+  base de conhecimento e consultar os chamados ativos em que o usuário é
+  solicitante, responsável técnico ou observador, ou o status de um chamado
+  associado a ele em um desses papéis; transmite o texto da resposta em eventos
+  SSE `token` e encerra com `done`. A identidade é obtida da sessão autenticada.
+  As duas rotas persistem e recuperam o histórico no SQLite.
+  A resposta de identificação contém `session_id`, `session_token` e `user`.
+  Configure `LANGCHAIN_CHAT_MODEL` no formato
   `provider:model` e as credenciais exigidas pelo provedor; sem essa
-  configuração, a busca retorna HTTP 503. Essa integração de IA afeta somente
-  `POST /api/chat`; os demais endpoints mantêm seus contratos REST.
+  configuração, as duas rotas de chat retornam HTTP 503; os demais endpoints
+  mantêm seus contratos REST.
   Veja `README-tarefa3.md` para executar os testes e usar a collection Postman.
 
   Para testes locais, o bypass das validações adicionais e da autenticação

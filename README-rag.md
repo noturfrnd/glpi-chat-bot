@@ -23,7 +23,7 @@ A indexação reconstrói a base do zero e usa as credenciais do `.env` (`GLPI_C
 ## Embeddings
 
 - `EMBEDDINGS_MODEL` vazio: embedding local e offline, baseado em hash de termos. Não precisa de provedor, mas só aproxima trechos que compartilham palavras.
-- `EMBEDDINGS_MODEL=provedor:modelo`: usa `langchain.embeddings.init_embeddings`. Exemplos: `ollama:nomic-embed-text` (gratuito, local) ou `google_genai:gemini-embedding-001`. Instale o pacote do provedor (por exemplo `langchain-ollama`).
+- `EMBEDDINGS_MODEL=provedor:modelo`: usa `langchain.embeddings.init_embeddings`. Exemplos: `ollama:nomic-embed-text` (gratuito, local) ou `google_genai:gemini-embedding-001`. Instale o pacote do provedor (por exemplo `langchain-ollama` ou `langchain-google-genai`).
 
 Ao trocar de modelo, rode `indexar` de novo: os vetores antigos têm outra dimensão.
 

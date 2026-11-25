@@ -3,9 +3,8 @@
 import json
 from typing import Any
 
-from langchain_classic.memory import ConversationBufferWindowMemory
 from langchain_community.chat_message_histories import SQLChatMessageHistory
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 
 from src.database import PROJECT_ROOT
 
@@ -30,29 +29,113 @@ def build_session_id(
     return json.dumps([str(user_id), str(conversation_id)], separators=(",", ":"))
 
 
-def create_chat_memory(session_id: str) -> ConversationBufferWindowMemory:
-    """Abre o histórico persistido e disponibiliza a janela das últimas 10 mensagens."""
+def create_chat_memory(session_id: str) -> SQLChatMessageHistory:
+    """Abre o histórico conversacional persistido no SQLite."""
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id não pode ser vazio.")
 
-    history = SQLChatMessageHistory(
+    return SQLChatMessageHistory(
         session_id=session_id,
         connection=chat_history_engine,
         table_name=HISTORY_TABLE,
     )
-    return ConversationBufferWindowMemory(
-        chat_memory=history,
-        # A implementação do LangChain conta pares de mensagens em `k`.
-        k=WINDOW_MESSAGE_COUNT // 2,
-        memory_key="chat_history",
-        return_messages=True,
-    )
-def load_history(memory: ConversationBufferWindowMemory) -> list[dict[str, str]]:
-    messages = memory.load_memory_variables({})["chat_history"]
+
+
+def load_history(memory: SQLChatMessageHistory) -> list[dict[str, str]]:
+    messages = memory.messages[-WINDOW_MESSAGE_COUNT:]
     return [
         {"role": "user" if message.type == "human" else "assistant", "content": message.content}
         for message in messages
     ]
+
+
+def save_chat_exchange(
+    memory: SQLChatMessageHistory,
+    question: str,
+    answer: str,
+) -> None:
+    memory.add_user_message(question)
+    memory.add_ai_message(answer)
+
+
+def _deserialize_history_message(raw_message: Any) -> dict[str, str] | None:
+    if not isinstance(raw_message, str):
+        return None
+    try:
+        payload = json.loads(raw_message)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = payload
+    message_type = payload.get("type") or data.get("type")
+    content = data.get("content")
+    if not isinstance(content, str):
+        return None
+
+    role = "user" if message_type == "human" or message_type == "user" else "assistant"
+    return {"role": role, "content": content}
+
+
+def list_user_conversations(user_id: str | int) -> list[dict[str, Any]]:
+    """Lista todas as conversas persistidas para um usuário."""
+    normalized_user_id = str(user_id).strip()
+    if not normalized_user_id:
+        return []
+
+    with chat_history_engine.connect() as connection:
+        table_names = inspect(chat_history_engine).get_table_names()
+        if HISTORY_TABLE not in table_names:
+            return []
+        rows = connection.execute(
+            text(
+                f"SELECT id, session_id, message FROM {HISTORY_TABLE} "
+                "ORDER BY id ASC"
+            )
+        ).fetchall()
+
+    conversations: dict[str, dict[str, Any]] = {}
+    for _, session_id, raw_message in rows:
+        if not isinstance(session_id, str):
+            continue
+        try:
+            parsed_session_id = json.loads(session_id)
+        except json.JSONDecodeError:
+            continue
+        if (
+            not isinstance(parsed_session_id, list)
+            or len(parsed_session_id) != 2
+            or str(parsed_session_id[0]) != normalized_user_id
+        ):
+            continue
+
+        conversation_id = str(parsed_session_id[1])
+        conversation = conversations.setdefault(
+            conversation_id,
+            {"session_id": conversation_id, "title": "", "messages": []},
+        )
+        message = _deserialize_history_message(raw_message)
+        if message is None:
+            continue
+        conversation["messages"].append(message)
+        if not conversation["title"] and message["role"] == "user":
+            conversation["title"] = message["content"][:80]
+
+    return list(conversations.values())
+
+
+def get_user_conversation(
+    user_id: str | int,
+    conversation_id: str,
+) -> dict[str, Any] | None:
+    """Recupera uma conversa somente se ela pertencer ao usuário informado."""
+    for conversation in list_user_conversations(user_id):
+        if conversation["session_id"] == conversation_id:
+            return conversation
+    return None
 
 
 def format_answer(result: dict[str, Any]) -> str:

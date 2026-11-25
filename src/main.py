@@ -16,7 +16,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from langchain_core.runnables import Runnable
 from sqlalchemy import select
 
 from src.config.pydantic import (
@@ -35,14 +34,17 @@ from src.config.pydantic import (
 from src.config.pydantic.chat import ChatResponse, ChatSessionResponse
 from src.config.pydantic.request import PydanticRequestValidationMiddleware
 from src.errors import GLPIConfigError, GLPIError, erro_glpi_por_status, register_error_handlers
-from src.chat_agent import generate_chat_response
+from src.chat_agent import generate_chat_response, generate_glpi_chat_response
 from src.chat_memory import (
     build_session_id,
     chat_history_engine,
     create_chat_memory,
+    get_user_conversation,
+    list_user_conversations,
     load_history,
+    save_chat_exchange,
 )
-from src.chat_stream import get_chat_runnable, stream_chat_events
+from src.chat_stream import stream_chat_events
 from src.crud import GenericCRUD, import_cache
 from src.database import AsyncSessionLocal, CACHE_TABLES, engine, init_db
 from src.domain_service import DomainService
@@ -122,7 +124,7 @@ def get_glpi_auth_context(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> GLPIAuthContext:
-    if request.url.path == "/api/chat" and credentials is None:
+    if request.url.path in {"/api/chat", "/api/v1/chat"} and credentials is None:
         context = GLPIAuthContext(
             client=_new_glpi_client(),
             user=None,
@@ -347,6 +349,41 @@ async def _find_chat_user(username: str, email: str | None = None) -> dict[str, 
     }
 
 
+async def _identify_chat_session(payload: ChatRequest) -> ChatSessionResponse:
+    username, separator, email = payload.message.rpartition(" - ")
+    username = username.strip() if separator else payload.message.strip()
+    email = email.strip() if separator else None
+    if (
+        not username
+        or (
+            separator
+            and (
+                not email
+                or "@" not in email
+                or any(character.isspace() for character in email)
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="A primeira mensagem deve ser um username ou estar no formato 'username - email'.",
+        )
+
+    user = await _find_chat_user(username, email)
+    session_id = payload.session_id or str(uuid.uuid4())
+    session_token = secrets.token_urlsafe(32)
+    if not session_store.create_session(session_id, user, token=session_token):
+        raise HTTPException(status_code=409, detail="O ID de sessão informado já está em uso.")
+    conversations = list_user_conversations(user["id"])
+    return ChatSessionResponse(
+        message="Usuário identificado. Use o token retornado nas próximas mensagens desta sessão.",
+        session_id=session_id,
+        session_token=session_token,
+        user=user,
+        conversations=conversations,
+    )
+
+
 @app.post("/api/auth/token")
 def issue_token(payload: PasswordTokenRequest) -> Response:
     client = GLPIClient(
@@ -389,6 +426,37 @@ def me(context: GLPIAuthContext = Depends(get_glpi_auth_context)) -> Response:
     if context.user is not None:
         return JSONResponse(content=context.user)
     return _call_glpi(context, "me")
+
+
+@app.get("/api/chat/conversations")
+def list_chat_conversations(
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+) -> dict[str, Any]:
+    if context.user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário autenticar uma sessão de usuário para listar conversas.",
+        )
+    return {"conversations": list_user_conversations(context.user["id"])}
+
+
+@app.get("/api/chat/conversations/{conversation_id}")
+def get_chat_conversation(
+    conversation_id: str,
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+) -> dict[str, Any]:
+    if context.user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário autenticar uma sessão de usuário para acessar conversas.",
+        )
+    conversation = get_user_conversation(
+        context.user["id"],
+        conversation_id,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+    return conversation
 
 
 @app.get("/api/tickets")
@@ -532,59 +600,52 @@ def _memory_user_claims(context: GLPIAuthContext) -> dict[str, Any]:
     token = getattr(context.client, "access_token", None) or "anonymous"
     return {"sub": hashlib.sha256(token.encode()).hexdigest()[:32]} 
 
-@app.post("/api/v1/chat")
+@app.post("/api/v1/chat", response_model=None)
 async def chat_stream(
     payload: ChatRequest,
     context: GLPIAuthContext = Depends(get_glpi_auth_context),
-    runnable: Runnable = Depends(get_chat_runnable),
-) -> StreamingResponse:
-    """Mesma entrada do /api/chat, mas a resposta chega em fluxo SSE (token a token)."""
-    session_id = payload.session_id or context.session_id or str(uuid.uuid4())
-    memory_key = build_session_id(_memory_user_claims(context), session_id)
+) -> StreamingResponse | ChatSessionResponse:
+    """Processa a pergunta pelo GLPI e transmite a resposta por SSE."""
+    if context.initial_chat_session:
+        return await _identify_chat_session(payload)
+
+    response_data = await _prepare_agent_chat_response(payload, context)
     return StreamingResponse(
-        stream_chat_events(runnable, payload.message, memory_key, session_id),
+        stream_chat_events(response_data["message"], response_data["session_id"]),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
-@app.post("/api/chat", response_model=ChatResponse | ChatSessionResponse)
-async def chat(
+async def _prepare_agent_chat_response(
     payload: ChatRequest,
-    context: GLPIAuthContext = Depends(get_glpi_auth_context),
-) -> dict[str, Any] | ChatSessionResponse:
-    if context.initial_chat_session:
-        username, separator, email = payload.message.rpartition(" - ")
-        username = username.strip() if separator else payload.message.strip()
-        email = email.strip() if separator else None
-        if (
-            not username
-            or (
-                separator
-                and (
-                    not email
-                    or "@" not in email
-                    or any(character.isspace() for character in email)
-                )
-            )
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="A primeira mensagem deve ser um username ou estar no formato 'username - email'.",
-            )
-
-        user = await _find_chat_user(username, email)
-        session_id = payload.session_id or str(uuid.uuid4())
-        session_token = secrets.token_urlsafe(32)
-        if not session_store.create_session(session_id, user, token=session_token):
-            raise HTTPException(status_code=409, detail="O ID de sessão informado já está em uso.")
-        return ChatSessionResponse(
-            message="Usuário identificado. Use o token retornado nas próximas mensagens desta sessão.",
-            session_id=session_id,
-            session_token=session_token,
-            user=user,
+    context: GLPIAuthContext,
+) -> dict[str, str]:
+    conversation_id = payload.session_id or context.session_id or str(uuid.uuid4())
+    try:
+        memory = create_chat_memory(
+            build_session_id(_memory_user_claims(context), conversation_id)
         )
+        historico = load_history(memory)
+        message = await asyncio.to_thread(
+            generate_glpi_chat_response,
+            payload.message,
+            context,
+            historico,
+        )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="O agente de IA demorou para responder.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Não foi possível consultar o agente de IA.") from exc
 
+    save_chat_exchange(memory, payload.message.strip(), message)
+    return {"message": message, "session_id": conversation_id}
+
+
+async def _prepare_chat_response(
+    payload: ChatRequest,
+    context: GLPIAuthContext,
+) -> dict[str, Any]:
     conversation_id = payload.session_id or context.session_id or str(uuid.uuid4())
     try:
         memory = create_chat_memory(
@@ -619,13 +680,23 @@ async def chat(
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Não foi possível consultar o agente de IA.") from exc
 
-    memory.save_context({"input": result["pergunta"]}, {"output": message})
+    save_chat_exchange(memory, result["pergunta"], message)
     return {
         **result,
         "message": message,
         "session_id": conversation_id,
         "historico": historico,
     }
+
+
+@app.post("/api/chat", response_model=ChatResponse | ChatSessionResponse)
+async def chat(
+    payload: ChatRequest,
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+) -> dict[str, Any] | ChatSessionResponse:
+    if context.initial_chat_session:
+        return await _identify_chat_session(payload)
+    return await _prepare_chat_response(payload, context)
 
 
 @app.post("/api/session/identify", response_model=UserIdentificationResponse)
@@ -651,10 +722,12 @@ def identify_user(
     session_id = request.session_id or str(uuid.uuid4())
     if not session_store.create_session(session_id, result["user"]):
         raise HTTPException(status_code=409, detail="O ID de sessão informado já está em uso.")
+    user_data = IdentifiedUserData(**result["user"])
     return UserIdentificationResponse(
         message=result["message"],
         session_id=session_id,
-        user=IdentifiedUserData(**result["user"]),
+        user=user_data,
+        conversations=list_user_conversations(user_data.id),
     )
 
 

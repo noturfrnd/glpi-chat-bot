@@ -262,9 +262,11 @@ class ChatSessionTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 400)
 
-    def test_chat_without_bearer_is_marked_for_identification_only_on_chat_route(self):
-        context = get_glpi_auth_context(make_request("/api/chat"), None)
-        self.assertTrue(context.initial_chat_session)
+    def test_chat_endpoints_without_bearer_are_marked_for_identification(self):
+        for path in ("/api/chat", "/api/v1/chat"):
+            with self.subTest(path=path):
+                context = get_glpi_auth_context(make_request(path), None)
+                self.assertTrue(context.initial_chat_session)
 
         with self.assertRaises(HTTPException) as error:
             get_glpi_auth_context(make_request("/api/tickets"), None)
@@ -285,7 +287,7 @@ class ChatSessionTests(unittest.TestCase):
             os.environ,
             {"APP_ENV": "development", "DEV_BYPASS_API_VALIDATION": "true"},
         ):
-            initial_context = get_glpi_auth_context(make_request("/api/chat"), None)
+            initial_context = get_glpi_auth_context(make_request("/api/v1/chat"), None)
             with patch("src.main._new_glpi_client", return_value=client):
                 session_context = get_glpi_auth_context(
                     make_request("/api/chat"),
