@@ -6,7 +6,14 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 
 import src.chat_memory as chat_memory
-from src.chat_memory import build_session_id, create_chat_memory, load_history, save_chat_exchange
+from src.chat_memory import (
+    build_session_id,
+    create_chat_memory,
+    get_user_conversation,
+    list_user_conversations,
+    load_history,
+    save_chat_exchange,
+)
 
 
 class ChatMemoryTests(unittest.TestCase):
@@ -61,6 +68,47 @@ class ChatMemoryTests(unittest.TestCase):
         self.assertEqual(history[0]["content"], "user message 1")
         self.assertEqual(history[-1]["content"], "assistant message 5")
         self.assertEqual(other_session_history, [])
+
+    def test_lists_all_conversations_isolated_by_user(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_url = f"sqlite:///{(Path(temp_dir) / 'memory.db').as_posix()}"
+            test_engine = create_engine(database_url)
+            try:
+                with patch.object(chat_memory, "chat_history_engine", test_engine):
+                    first = create_chat_memory(
+                        build_session_id({"sub": "7"}, "conversa-1")
+                    )
+                    save_chat_exchange(first, "Primeira pergunta", "Primeira resposta")
+
+                    second = create_chat_memory(
+                        build_session_id({"sub": "7"}, "conversa-2")
+                    )
+                    save_chat_exchange(second, "Segunda pergunta", "Segunda resposta")
+
+                    other_user = create_chat_memory(
+                        build_session_id({"sub": "8"}, "conversa-1")
+                    )
+                    save_chat_exchange(other_user, "Outra conta", "Resposta privada")
+
+                    conversations = list_user_conversations("7")
+                    conversation = get_user_conversation("7", "conversa-1")
+                    missing = get_user_conversation("8", "conversa-2")
+            finally:
+                test_engine.dispose()
+
+        self.assertEqual(
+            [item["session_id"] for item in conversations],
+            ["conversa-1", "conversa-2"],
+        )
+        self.assertEqual(conversation["title"], "Primeira pergunta")
+        self.assertEqual(
+            conversation["messages"],
+            [
+                {"role": "user", "content": "Primeira pergunta"},
+                {"role": "assistant", "content": "Primeira resposta"},
+            ],
+        )
+        self.assertIsNone(missing)
 
 
 if __name__ == "__main__":

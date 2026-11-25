@@ -39,6 +39,8 @@ from src.chat_memory import (
     build_session_id,
     chat_history_engine,
     create_chat_memory,
+    get_user_conversation,
+    list_user_conversations,
     load_history,
     save_chat_exchange,
 )
@@ -372,11 +374,13 @@ async def _identify_chat_session(payload: ChatRequest) -> ChatSessionResponse:
     session_token = secrets.token_urlsafe(32)
     if not session_store.create_session(session_id, user, token=session_token):
         raise HTTPException(status_code=409, detail="O ID de sessão informado já está em uso.")
+    conversations = list_user_conversations(user["id"])
     return ChatSessionResponse(
         message="Usuário identificado. Use o token retornado nas próximas mensagens desta sessão.",
         session_id=session_id,
         session_token=session_token,
         user=user,
+        conversations=conversations,
     )
 
 
@@ -422,6 +426,37 @@ def me(context: GLPIAuthContext = Depends(get_glpi_auth_context)) -> Response:
     if context.user is not None:
         return JSONResponse(content=context.user)
     return _call_glpi(context, "me")
+
+
+@app.get("/api/chat/conversations")
+def list_chat_conversations(
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+) -> dict[str, Any]:
+    if context.user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário autenticar uma sessão de usuário para listar conversas.",
+        )
+    return {"conversations": list_user_conversations(context.user["id"])}
+
+
+@app.get("/api/chat/conversations/{conversation_id}")
+def get_chat_conversation(
+    conversation_id: str,
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+) -> dict[str, Any]:
+    if context.user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário autenticar uma sessão de usuário para acessar conversas.",
+        )
+    conversation = get_user_conversation(
+        context.user["id"],
+        conversation_id,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+    return conversation
 
 
 @app.get("/api/tickets")
@@ -687,10 +722,12 @@ def identify_user(
     session_id = request.session_id or str(uuid.uuid4())
     if not session_store.create_session(session_id, result["user"]):
         raise HTTPException(status_code=409, detail="O ID de sessão informado já está em uso.")
+    user_data = IdentifiedUserData(**result["user"])
     return UserIdentificationResponse(
         message=result["message"],
         session_id=session_id,
-        user=IdentifiedUserData(**result["user"]),
+        user=user_data,
+        conversations=list_user_conversations(user_data.id),
     )
 
 
