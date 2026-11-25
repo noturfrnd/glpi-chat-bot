@@ -27,16 +27,44 @@ class TestTicketsByUser(unittest.TestCase):
                 {
                     "id": 3,
                     "team": [{"id": 7, "role": "requester"}]
+                },
+                {
+                    "id": 4,
+                    "team": [{"id": 7, "role": "assigned", "type": "User"}]
+                },
+                {
+                    "id": 5,
+                    "team": [{"id": "7", "role": "assigned", "type": "User"}]
+                },
+                {
+                    "id": 6,
+                    "team": [{"id": 8, "role": "assigned", "type": "User"}]
+                },
+                {
+                    "id": 7,
+                    "team": [{"id": 7, "role": "assigned", "type": "Group"}]
+                },
+                {
+                    "id": 8,
+                    "team": [{"id": 7, "role": "observer", "type": "User"}]
+                },
+                {
+                    "id": 9,
+                    "team": [{"id": 8, "role": "observer", "type": "User"}]
+                },
+                {
+                    "id": 10,
+                    "team": [{"id": 7, "role": "observer", "type": "Group"}]
                 }
             ]
         }
 
         resultado = self.client.tickets_by_user(user_id=7)
 
-        self.assertEqual(resultado["total"], 2)
+        self.assertEqual(resultado["total"], 5)
         self.assertEqual(
             [ticket["id"] for ticket in resultado["data"]],
-            [1, 3]
+        [1, 3, 4, 5, 8]
         )
 
     # TESTE 2: Consulta com paginacao

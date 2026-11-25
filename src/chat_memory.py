@@ -3,7 +3,6 @@
 import json
 from typing import Any
 
-from langchain_classic.memory import ConversationBufferWindowMemory
 from langchain_community.chat_message_histories import SQLChatMessageHistory
 from sqlalchemy import create_engine
 
@@ -30,29 +29,33 @@ def build_session_id(
     return json.dumps([str(user_id), str(conversation_id)], separators=(",", ":"))
 
 
-def create_chat_memory(session_id: str) -> ConversationBufferWindowMemory:
-    """Abre o histórico persistido e disponibiliza a janela das últimas 10 mensagens."""
+def create_chat_memory(session_id: str) -> SQLChatMessageHistory:
+    """Abre o histórico conversacional persistido no SQLite."""
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id não pode ser vazio.")
 
-    history = SQLChatMessageHistory(
+    return SQLChatMessageHistory(
         session_id=session_id,
         connection=chat_history_engine,
         table_name=HISTORY_TABLE,
     )
-    return ConversationBufferWindowMemory(
-        chat_memory=history,
-        # A implementação do LangChain conta pares de mensagens em `k`.
-        k=WINDOW_MESSAGE_COUNT // 2,
-        memory_key="chat_history",
-        return_messages=True,
-    )
-def load_history(memory: ConversationBufferWindowMemory) -> list[dict[str, str]]:
-    messages = memory.load_memory_variables({})["chat_history"]
+
+
+def load_history(memory: SQLChatMessageHistory) -> list[dict[str, str]]:
+    messages = memory.messages[-WINDOW_MESSAGE_COUNT:]
     return [
         {"role": "user" if message.type == "human" else "assistant", "content": message.content}
         for message in messages
     ]
+
+
+def save_chat_exchange(
+    memory: SQLChatMessageHistory,
+    question: str,
+    answer: str,
+) -> None:
+    memory.add_user_message(question)
+    memory.add_ai_message(answer)
 
 
 def format_answer(result: dict[str, Any]) -> str:

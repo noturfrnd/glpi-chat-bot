@@ -5,15 +5,26 @@ import unittest
 
 import requests
 
-from src.glpi_read_tools import criar_ferramentas_leitura
+from src.glpi_read_tools import (
+    MSG_CHAMADO_NAO_ENCONTRADO,
+    criar_ferramentas_leitura,
+)
 from src.main import GLPIAuthContext
 
 
-def chamado(ticket_id: int, *, status=(2, "Em atendimento"), titulo="Sem acesso à VPN"):
+def chamado(
+    ticket_id: int,
+    *,
+    status=(2, "Em atendimento"),
+    titulo="Sem acesso à VPN",
+    requester_id=7,
+    role="requester",
+):
     return {
         "id": ticket_id,
         "name": titulo,
         "status": {"id": status[0], "name": status[1]} if status is not None else None,
+        "team": [{"id": requester_id, "role": role, "type": "User"}],
     }
 
 
@@ -51,8 +62,10 @@ class ClientStub:
         return {"status_code": self.detail_status, "data": data}
 
 
-def ferramentas(client):
-    context = GLPIAuthContext(client=client, user=None, jwt_claims=None)
+def ferramentas(client, user_id=7):
+    user = {"id": user_id} if user_id is not None else None
+    claims = {"sub": str(user_id)} if user_id is not None else None
+    context = GLPIAuthContext(client=client, user=user, jwt_claims=claims)
     return {ferramenta.name: ferramenta for ferramenta in criar_ferramentas_leitura(context)}
 
 
@@ -63,7 +76,7 @@ class FerramentasLeituraTests(unittest.TestCase):
         self.assertEqual(
             set(tools), {"buscar_meus_chamados_ativos", "consultar_status_chamado"}
         )
-        self.assertEqual(set(tools["buscar_meus_chamados_ativos"].args), {"user_id"})
+        self.assertEqual(set(tools["buscar_meus_chamados_ativos"].args), set())
         self.assertEqual(set(tools["consultar_status_chamado"].args), {"ticket_id"})
 
     def test_tool_descriptions_guide_when_each_one_is_used(self):
@@ -83,7 +96,7 @@ class FerramentasLeituraTests(unittest.TestCase):
             ]
         )
 
-        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({"user_id": 7})
+        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({})
 
         self.assertEqual(client.calls, [("tickets_by_user", 7, 100)])
         resposta = json.loads(result)
@@ -91,10 +104,24 @@ class FerramentasLeituraTests(unittest.TestCase):
         self.assertEqual(resposta["total"], 2)
         self.assertEqual([item["id"] for item in resposta["chamados"]], [1, 4])
 
+    def test_active_tickets_include_tickets_assigned_to_the_user(self):
+        client = ClientStub(tickets=[chamado(14, role="assigned")])
+
+        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({})
+
+        self.assertEqual(json.loads(result)["chamados"][0]["id"], 14)
+
+    def test_active_tickets_include_tickets_observed_by_the_user(self):
+        client = ClientStub(tickets=[chamado(14, role="observer")])
+
+        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({})
+
+        self.assertEqual(json.loads(result)["chamados"][0]["id"], 14)
+
     def test_active_tickets_returns_clear_message_when_none_exist(self):
         client = ClientStub(tickets=[chamado(2, status=(5, "Resolvido"))])
 
-        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({"user_id": 7})
+        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke({})
 
         self.assertEqual(result, "Nenhum chamado ativo foi encontrado para o usuário #7.")
 
@@ -113,9 +140,50 @@ class FerramentasLeituraTests(unittest.TestCase):
             },
         )
 
+    def test_status_tool_does_not_disclose_another_users_ticket(self):
+        client = ClientStub(
+            detail=chamado(14, titulo="Ticket privado", requester_id=8)
+        )
+
+        result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
+
+        self.assertEqual(result, MSG_CHAMADO_NAO_ENCONTRADO)
+        self.assertNotIn("Ticket privado", result)
+
+    def test_status_tool_allows_ticket_assigned_to_the_user(self):
+        client = ClientStub(detail=chamado(14, role="assigned"))
+
+        result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
+
+        self.assertEqual(json.loads(result)["id"], 14)
+
+    def test_status_tool_allows_ticket_observed_by_the_user(self):
+        client = ClientStub(detail=chamado(14, role="observer"))
+
+        result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
+
+        self.assertEqual(json.loads(result)["id"], 14)
+
+    def test_ticket_tools_require_a_backend_authenticated_user_id(self):
+        client = ClientStub()
+        result = ferramentas(client, user_id=None)[
+            "buscar_meus_chamados_ativos"
+        ].invoke({})
+
+        self.assertIn("identificar o usuário autenticado", result)
+        self.assertEqual(client.calls, [])
+
+    def test_model_cannot_override_the_authenticated_user_id(self):
+        client = ClientStub()
+        result = ferramentas(client)["buscar_meus_chamados_ativos"].invoke(
+            {"user_id": 8}
+        )
+
+        self.assertIn('"user_id": 7', result)
+        self.assertEqual(client.calls, [("tickets_by_user", 7, 100)])
+
     def test_invalid_inputs_do_not_reach_glpi(self):
         for name, args in (
-            ("buscar_meus_chamados_ativos", {"user_id": 0}),
             ("consultar_status_chamado", {"ticket_id": -1}),
             ("consultar_status_chamado", {"ticket_id": 3, "user_id": 7}),
         ):

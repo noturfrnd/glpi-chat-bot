@@ -1,9 +1,7 @@
 """Ferramentas LangChain somente de leitura para consultar o GLPI.
 
-As ferramentas são criadas para cada requisição do backend. Dessa forma, o
-cliente já contém o token do usuário autenticado e credenciais não aparecem no
-schema que é enviado ao modelo. O agente informa apenas o ID necessário para a
-consulta e recebe dados do GLPI ou uma mensagem amigável de falha.
+As ferramentas são criadas por requisição. A identidade do usuário vem do
+contexto autenticado do backend, nunca dos argumentos fornecidos pelo modelo.
 """
 
 import json
@@ -21,26 +19,17 @@ logger = logging.getLogger("glpi_chat_bot")
 TICKET_SOLVED_STATUS = 5
 TICKET_CLOSED_STATUS = 6
 MSG_RESPOSTA_INESPERADA = "O GLPI retornou uma resposta inesperada. Tente novamente."
+MSG_CHAMADO_NAO_ENCONTRADO = (
+    "Não encontrei esse chamado entre os chamados do usuário autenticado."
+)
 
 
 class ContextoGLPI(Protocol):
     """Contexto de uma requisição autenticada, fornecido pelo backend."""
 
     client: Any
-
-
-class BuscarMeusChamadosInput(BaseModel):
-    """Argumentos permitidos para a consulta de chamados ativos."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    user_id: int = Field(
-        ge=1,
-        description=(
-            "ID numérico do usuário autenticado no GLPI. Esse valor deve vir do "
-            "contexto confiável do backend, nunca da mensagem do usuário."
-        ),
-    )
+    user: Any
+    jwt_claims: dict[str, Any] | None
 
 
 class ConsultarStatusChamadoInput(BaseModel):
@@ -82,10 +71,21 @@ def _validar_resultado(result: Any) -> Any:
     return result["data"]
 
 
-def _executar_consulta(consulta: Callable[[], Any]) -> Any:
+def _executar_consulta(
+    consulta: Callable[[], Any],
+    *,
+    mensagem_sem_acesso: str | None = None,
+) -> Any:
     """Executa leitura do GLPI sem propagar falhas da integração para o agente."""
     try:
-        return _validar_resultado(consulta())
+        result = consulta()
+        if (
+            mensagem_sem_acesso
+            and isinstance(result, dict)
+            and result.get("status_code") in {403, 404}
+        ):
+            raise ToolException(mensagem_sem_acesso)
+        return _validar_resultado(result)
     except ToolException:
         raise
     except requests.RequestException as exc:
@@ -133,6 +133,35 @@ def _chamado_esta_ativo(chamado: dict[str, Any]) -> bool:
     return _status_id(chamado) not in {TICKET_SOLVED_STATUS, TICKET_CLOSED_STATUS}
 
 
+def _numeric_user_id(value: Any) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and value.isdigit() and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _authenticated_user_id(context: ContextoGLPI) -> int | None:
+    if isinstance(context.user, dict):
+        user_id = _numeric_user_id(context.user.get("id"))
+        if user_id is not None:
+            return user_id
+    if isinstance(context.jwt_claims, dict):
+        return _numeric_user_id(context.jwt_claims.get("sub"))
+    return None
+
+
+def _is_ticket_user(ticket: dict[str, Any], user_id: int) -> bool:
+    team = ticket.get("team")
+    return isinstance(team, list) and any(
+        isinstance(member, dict)
+        and member.get("role") in {"requester", "assigned", "observer"}
+        and member.get("type", "User") == "User"
+        and _numeric_user_id(member.get("id")) == user_id
+        for member in team
+    )
+
+
 def _buscar_meus_chamados_ativos(context: ContextoGLPI, user_id: int) -> str:
     data = _executar_consulta(
         lambda: context.client.tickets_by_user(user_id=user_id, limit=100)
@@ -153,9 +182,18 @@ def _buscar_meus_chamados_ativos(context: ContextoGLPI, user_id: int) -> str:
 
 
 def _consultar_status_chamado(context: ContextoGLPI, ticket_id: int) -> str:
-    data = _executar_consulta(lambda: context.client.ticket_detail(ticket_id))
+    user_id = _authenticated_user_id(context)
+    if user_id is None:
+        raise ToolException("Não foi possível identificar o usuário autenticado.")
+
+    data = _executar_consulta(
+        lambda: context.client.ticket_detail(ticket_id),
+        mensagem_sem_acesso=MSG_CHAMADO_NAO_ENCONTRADO,
+    )
     if not isinstance(data, dict):
         raise ToolException(MSG_RESPOSTA_INESPERADA)
+    if not _is_ticket_user(data, user_id):
+        raise ToolException(MSG_CHAMADO_NAO_ENCONTRADO)
 
     resumo = _resumo_chamado(data)
     resumo["id"] = resumo["id"] or ticket_id
@@ -169,20 +207,20 @@ def criar_ferramentas_leitura(context: ContextoGLPI) -> list[BaseTool]:
     URL do GLPI permanecem no ``context`` e não podem ser fornecidos nem alterados
     pelo modelo de linguagem.
     """
+    user_id = _authenticated_user_id(context)
 
-    @tool(args_schema=BuscarMeusChamadosInput)
-    def buscar_meus_chamados_ativos(user_id: int) -> str:
-        """Lista os chamados ainda ativos que foram abertos por um usuário no GLPI.
+    @tool
+    def buscar_meus_chamados_ativos() -> str:
+        """Lista os chamados ativos solicitados, atribuídos ou observados pelo usuário autenticado.
 
-        Use quando a pergunta for sobre os chamados abertos, pendentes ou em
-        atendimento do próprio usuário. Não use para consultar um chamado
-        específico: nesse caso, use ``consultar_status_chamado``. Não use esta
-        ferramenta para pesquisar artigos ou respostas da base de conhecimento.
-
-        Args:
-            user_id: ID numérico do usuário autenticado, recebido do contexto
-                confiável do backend.
+        Use quando a pergunta for sobre chamados abertos, pendentes ou em
+        atendimento que o usuário abriu, que foram atribuídos a ele ou nos quais
+        participa como observador. Não use para consultar um chamado específico:
+        nesse caso, use ``consultar_status_chamado``. Não use esta ferramenta
+        para pesquisar artigos ou respostas da base de conhecimento.
         """
+        if user_id is None:
+            raise ToolException("Não foi possível identificar o usuário autenticado.")
         return _buscar_meus_chamados_ativos(context, user_id)
 
     @tool(args_schema=ConsultarStatusChamadoInput)
