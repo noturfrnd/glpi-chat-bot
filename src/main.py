@@ -14,8 +14,9 @@ import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from langchain_core.runnables import Runnable
 from sqlalchemy import select
 
 from src.config.pydantic import (
@@ -41,6 +42,7 @@ from src.chat_memory import (
     create_chat_memory,
     load_history,
 )
+from src.chat_stream import get_chat_runnable, stream_chat_events
 from src.crud import GenericCRUD, import_cache
 from src.database import AsyncSessionLocal, CACHE_TABLES, engine, init_db
 from src.domain_service import DomainService
@@ -529,6 +531,22 @@ def _memory_user_claims(context: GLPIAuthContext) -> dict[str, Any]:
         return claims
     token = getattr(context.client, "access_token", None) or "anonymous"
     return {"sub": hashlib.sha256(token.encode()).hexdigest()[:32]} 
+
+@app.post("/api/v1/chat")
+async def chat_stream(
+    payload: ChatRequest,
+    context: GLPIAuthContext = Depends(get_glpi_auth_context),
+    runnable: Runnable = Depends(get_chat_runnable),
+) -> StreamingResponse:
+    """Mesma entrada do /api/chat, mas a resposta chega em fluxo SSE (token a token)."""
+    session_id = payload.session_id or context.session_id or str(uuid.uuid4())
+    memory_key = build_session_id(_memory_user_claims(context), session_id)
+    return StreamingResponse(
+        stream_chat_events(runnable, payload.message, memory_key, session_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
 
 @app.post("/api/chat", response_model=ChatResponse | ChatSessionResponse)
 async def chat(
