@@ -36,15 +36,21 @@ class ClientStub:
         tickets_status=200,
         detail=None,
         detail_status=200,
+        timeline=None,
+        timeline_status=200,
         tickets_error=None,
         detail_error=None,
+        timeline_error=None,
     ):
         self.tickets = tickets if tickets is not None else [chamado(1), chamado(2, status=(5, "Resolvido"))]
         self.tickets_status = tickets_status
         self.detail = detail if detail is not None else chamado(9, status=(4, "Pendente"))
         self.detail_status = detail_status
+        self.timeline = timeline if timeline is not None else []
+        self.timeline_status = timeline_status
         self.tickets_error = tickets_error
         self.detail_error = detail_error
+        self.timeline_error = timeline_error
         self.calls = []
 
     def tickets_by_user(self, *, user_id, limit):
@@ -60,6 +66,13 @@ class ClientStub:
             raise self.detail_error
         data = self.detail if self.detail_status < 400 else {"detail": "segredo-do-glpi"}
         return {"status_code": self.detail_status, "data": data}
+
+    def ticket_timeline(self, ticket_id):
+        self.calls.append(("ticket_timeline", ticket_id))
+        if self.timeline_error is not None:
+            raise self.timeline_error
+        data = self.timeline if self.timeline_status < 400 else {"detail": "segredo-do-glpi"}
+        return {"status_code": self.timeline_status, "data": data}
 
 
 def ferramentas(client, user_id=7):
@@ -125,19 +138,36 @@ class FerramentasLeituraTests(unittest.TestCase):
 
         self.assertEqual(result, "Nenhum chamado ativo foi encontrado para o usuário #7.")
 
-    def test_status_tool_returns_ticket_summary(self):
-        client = ClientStub(detail=chamado(14, status=(2, "Em atendimento"), titulo="E-mail indisponível"))
+    def test_status_tool_returns_all_ticket_fields_and_timeline(self):
+        details = {
+            **chamado(14, status=(2, "Em atendimento"), titulo="E-mail indisponível"),
+            "content": "<p>Descrição completa</p>",
+            "priority": {"id": 3, "name": "Média"},
+            "date": "2026-10-22 12:00:00",
+            "team": [
+                {"id": 7, "role": "requester", "type": "User"},
+                {"id": 5, "role": "assigned", "name": "tecnico"},
+            ],
+        }
+        timeline = [
+            {
+                "type": "Followup",
+                "item": {"content": "<p>Comentário</p>", "is_private": False},
+            },
+            {
+                "type": "Followup",
+                "item": {"content": "<p>Nota interna</p>", "is_private": True},
+            },
+            {"type": "Solution", "item": {"content": "<p>Solução</p>"}},
+        ]
+        client = ClientStub(detail=details, timeline=timeline)
 
         result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
 
-        self.assertEqual(client.calls, [("ticket_detail", 14)])
+        self.assertEqual(client.calls, [("ticket_detail", 14), ("ticket_timeline", 14)])
         self.assertEqual(
             json.loads(result),
-            {
-                "id": 14,
-                "titulo": "E-mail indisponível",
-                "status": {"id": 2, "nome": "Em atendimento"},
-            },
+            {"chamado": details, "historico": [timeline[0], timeline[2]]},
         )
 
     def test_status_tool_does_not_disclose_another_users_ticket(self):
@@ -149,20 +179,21 @@ class FerramentasLeituraTests(unittest.TestCase):
 
         self.assertEqual(result, MSG_CHAMADO_NAO_ENCONTRADO)
         self.assertNotIn("Ticket privado", result)
+        self.assertEqual(client.calls, [("ticket_detail", 14)])
 
     def test_status_tool_allows_ticket_assigned_to_the_user(self):
         client = ClientStub(detail=chamado(14, role="assigned"))
 
         result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
 
-        self.assertEqual(json.loads(result)["id"], 14)
+        self.assertEqual(json.loads(result)["chamado"]["id"], 14)
 
     def test_status_tool_allows_ticket_observed_by_the_user(self):
         client = ClientStub(detail=chamado(14, role="observer"))
 
         result = ferramentas(client)["consultar_status_chamado"].invoke({"ticket_id": 14})
 
-        self.assertEqual(json.loads(result)["id"], 14)
+        self.assertEqual(json.loads(result)["chamado"]["id"], 14)
 
     def test_ticket_tools_require_a_backend_authenticated_user_id(self):
         client = ClientStub()
@@ -197,7 +228,7 @@ class FerramentasLeituraTests(unittest.TestCase):
     def test_network_failures_become_friendly_messages(self):
         unavailable = ferramentas(
             ClientStub(tickets_error=requests.ConnectionError())
-        )["buscar_meus_chamados_ativos"].invoke({"user_id": 7})
+        )["buscar_meus_chamados_ativos"].invoke({})
         slow = ferramentas(
             ClientStub(detail_error=requests.Timeout())
         )["consultar_status_chamado"].invoke({"ticket_id": 9})
@@ -213,9 +244,17 @@ class FerramentasLeituraTests(unittest.TestCase):
         self.assertIn("O GLPI está com problemas", result)
         self.assertNotIn("segredo-do-glpi", result)
 
+    def test_timeline_http_error_is_friendly_and_hides_upstream_detail(self):
+        result = ferramentas(ClientStub(timeline_status=500))["consultar_status_chamado"].invoke(
+            {"ticket_id": 9}
+        )
+
+        self.assertIn("O GLPI está com problemas", result)
+        self.assertNotIn("segredo-do-glpi", result)
+
     def test_malformed_response_is_a_friendly_error(self):
         result = ferramentas(ClientStub(tickets={"not": "a list"}))["buscar_meus_chamados_ativos"].invoke(
-            {"user_id": 7}
+            {}
         )
 
         self.assertEqual(result, "O GLPI retornou uma resposta inesperada. Tente novamente.")

@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from langchain_community.chat_message_histories import SQLChatMessageHistory
+from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy import create_engine, inspect, text
 
 from src.database import PROJECT_ROOT
@@ -51,11 +52,15 @@ def load_history(memory: SQLChatMessageHistory) -> list[dict[str, str]]:
 
 def save_chat_exchange(
     memory: SQLChatMessageHistory,
-    question: str,
-    answer: str,
+    user_message: str,
+    assistant_message: str,
 ) -> None:
-    memory.add_user_message(question)
-    memory.add_ai_message(answer)
+    memory.add_messages(
+        [
+            HumanMessage(content=user_message),
+            AIMessage(content=assistant_message),
+        ]
+    )
 
 
 def _deserialize_history_message(raw_message: Any) -> dict[str, str] | None:

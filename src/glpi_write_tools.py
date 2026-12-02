@@ -121,7 +121,10 @@ def _eh_solicitante(chamado: dict[str, Any], user_id: str) -> bool:
     )
 
 
-def _carregar_chamado_do_usuario(context: ContextoGLPI, ticket_id: int) -> dict[str, Any]:
+def _carregar_chamado_do_usuario(
+    context: ContextoGLPI,
+    ticket_id: int,
+) -> tuple[dict[str, Any], str]:
     """Carrega o chamado e garante que ele pertence ao usuário autenticado."""
     user_id = _id_do_usuario(context)
     if user_id is None:
@@ -144,7 +147,7 @@ def _carregar_chamado_do_usuario(context: ContextoGLPI, ticket_id: int) -> dict[
             "Usuário %s tentou agir no chamado %s, que não é dele.", user_id, ticket_id,
         )
         raise ToolException(_mensagem_chamado_nao_encontrado(ticket_id))
-    return chamado
+    return chamado, user_id
 
 
 def _status_do_chamado(chamado: dict[str, Any]) -> tuple[int | None, str]:
@@ -170,12 +173,12 @@ def _checar_escrita(result: dict[str, Any]) -> None:
 def _executar_acao(
     context: ContextoGLPI,
     ticket_id: int,
-    acao: Callable[[dict[str, Any]], str],
+    acao: Callable[[dict[str, Any], str], str],
 ) -> str:
     """Valida a posse do chamado e só então executa a escrita, traduzindo os erros."""
     try:
-        chamado = _carregar_chamado_do_usuario(context, ticket_id)
-        return acao(chamado)
+        chamado, user_id = _carregar_chamado_do_usuario(context, ticket_id)
+        return acao(chamado, user_id)
     except ToolException:
         raise
     except requests.RequestException as exc:
@@ -187,8 +190,10 @@ def _executar_acao(
 
 
 def _adicionar_comentario(context: ContextoGLPI, ticket_id: int, mensagem: str) -> str:
-    def acao(_: dict[str, Any]) -> str:
-        _checar_escrita(context.client.add_followup(ticket_id, mensagem.strip()))
+    def acao(_: dict[str, Any], user_id: str) -> str:
+        _checar_escrita(
+            context.client.add_followup(ticket_id, mensagem.strip(), int(user_id))
+        )
         logger.info("Comentário adicionado ao chamado %s pela ferramenta do agente.", ticket_id)
         return f"Comentário adicionado ao chamado #{ticket_id}."
 
@@ -196,7 +201,7 @@ def _adicionar_comentario(context: ContextoGLPI, ticket_id: int, mensagem: str) 
 
 
 def _aprovar_solucao(context: ContextoGLPI, ticket_id: int) -> str:
-    def acao(chamado: dict[str, Any]) -> str:
+    def acao(chamado: dict[str, Any], _: str) -> str:
         status_id, nome = _status_do_chamado(chamado)
         if status_id is None:
             raise ToolException(

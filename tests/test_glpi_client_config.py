@@ -33,5 +33,41 @@ class GLPIClientConfigurationTests(unittest.TestCase):
         self.assertEqual(client.base_url, "http://127.0.0.1:8080")
 
 
+class GLPIClientTicketRequesterTests(unittest.TestCase):
+    def test_adds_requester_through_ticket_team_member_endpoint(self):
+        client = GLPIClient()
+        expected = {"status_code": 201, "data": None}
+
+        with patch.object(client, "request", return_value=expected) as request:
+            result = client.add_ticket_requester(ticket_id=42, user_id=7)
+
+        self.assertEqual(result, expected)
+        request.assert_called_once_with(
+            "POST",
+            "/api.php/v2/Assistance/Ticket/42/TeamMember",
+            json_body={"type": "User", "id": 7, "role": "requester"},
+        )
+
+
+class GLPIClientFollowupTests(unittest.TestCase):
+    def test_adds_followup_as_the_authenticated_session_user(self):
+        client = GLPIClient()
+        expected = {"status_code": 201, "data": {"id": 13}}
+
+        with patch.object(client, "request", return_value=expected) as request:
+            result = client.add_followup(
+                ticket_id=42,
+                content="Ainda sem acesso.",
+                user_id=7,
+            )
+
+        self.assertEqual(result, expected)
+        request.assert_called_once_with(
+            "POST",
+            "/api.php/v2/Assistance/Ticket/42/Timeline/Followup",
+            json_body={"content": "Ainda sem acesso.", "user": {"id": 7}},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

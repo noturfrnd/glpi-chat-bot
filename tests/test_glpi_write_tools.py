@@ -40,8 +40,8 @@ class ClientStub:
         data = self.ticket if self.detail_status < 400 else {"detail": "segredo-do-glpi"}
         return {"status_code": self.detail_status, "data": data}
 
-    def add_followup(self, ticket_id, content):
-        self.calls.append(("add_followup", ticket_id, content))
+    def add_followup(self, ticket_id, content, user_id):
+        self.calls.append(("add_followup", ticket_id, content, user_id))
         if self.write_error is not None:
             raise self.write_error
         return {"status_code": self.write_status, "data": {"detail": "segredo-do-glpi"}}
@@ -81,8 +81,8 @@ class FerramentasBaseTests(unittest.TestCase):
         tools_a["adicionar_comentario_chamado"].invoke({"ticket_id": 5, "mensagem": "a"})
         tools_b["adicionar_comentario_chamado"].invoke({"ticket_id": 5, "mensagem": "b"})
 
-        self.assertEqual(client_a.writes(), [("add_followup", 5, "a")])
-        self.assertEqual(client_b.writes(), [("add_followup", 5, "b")])
+        self.assertEqual(client_a.writes(), [("add_followup", 5, "a", 7)])
+        self.assertEqual(client_b.writes(), [("add_followup", 5, "b", 8)])
 
 
 class AdicionarComentarioTests(unittest.TestCase):
@@ -97,7 +97,10 @@ class AdicionarComentarioTests(unittest.TestCase):
         result = self.comentar(client, args={"mensagem": "  Ainda sem acesso.  "})
 
         self.assertEqual(result, "Comentário adicionado ao chamado #5.")
-        self.assertEqual(client.calls, [("ticket_detail", 5), ("add_followup", 5, "Ainda sem acesso.")])
+        self.assertEqual(
+            client.calls,
+            [("ticket_detail", 5), ("add_followup", 5, "Ainda sem acesso.", 7)],
+        )
 
     def test_other_users_ticket_is_never_written(self):
         client = ClientStub(ticket=chamado(owner=8))
@@ -136,6 +139,7 @@ class AdicionarComentarioTests(unittest.TestCase):
 
         self.assertEqual(result, "Comentário adicionado ao chamado #5.")
         self.assertNotIn(("me",), client.calls)
+        self.assertEqual(client.writes(), [("add_followup", 5, "Ainda sem acesso à VPN.", 7)])
 
     def test_falls_back_to_me_for_opaque_tokens(self):
         client = ClientStub(me={"status_code": 200, "data": {"id": 7}})
@@ -144,6 +148,7 @@ class AdicionarComentarioTests(unittest.TestCase):
 
         self.assertEqual(result, "Comentário adicionado ao chamado #5.")
         self.assertEqual(client.calls[0], ("me",))
+        self.assertEqual(client.writes(), [("add_followup", 5, "Ainda sem acesso à VPN.", 7)])
 
     def test_non_numeric_sub_falls_back_to_me(self):
         client = ClientStub(me={"status_code": 200, "data": {"id": 7}})
@@ -152,6 +157,7 @@ class AdicionarComentarioTests(unittest.TestCase):
 
         self.assertEqual(result, "Comentário adicionado ao chamado #5.")
         self.assertEqual(client.calls[0], ("me",))
+        self.assertEqual(client.writes(), [("add_followup", 5, "Ainda sem acesso à VPN.", 7)])
 
     def test_without_identity_nothing_is_read_or_written(self):
         client = ClientStub(me={"status_code": 403, "data": None})

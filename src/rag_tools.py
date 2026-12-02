@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Callable
+from typing import Any, Callable
 
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.tools import BaseTool, ToolException, tool
@@ -37,10 +37,48 @@ def _mensagem_validacao(exc: ValidationError) -> str:
     return f"Argumentos inválidos para a busca. {detalhes}"
 
 
-def _pesquisar(duvida: str, obter: Callable[[], BaseRetriever]) -> str:
+def _resposta_glpi(artigos: list[dict[str, Any]]) -> str:
+    if not artigos:
+        return "Nenhum trecho relevante foi encontrado na base de conhecimento."
+    return json.dumps(
+        {
+            "total": len(artigos),
+            "trechos": [
+                {
+                    "artigo_id": artigo["id"],
+                    "titulo": artigo["titulo"],
+                    "fonte_api": artigo["fonte_api"],
+                    "conteudo": artigo["conteudo"],
+                }
+                for artigo in artigos
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _pesquisar(
+    duvida: str,
+    obter: Callable[[], BaseRetriever],
+    artigos_glpi: list[dict[str, Any]] | None = None,
+    fallback_glpi: Callable[[str], list[dict[str, Any]]] | None = None,
+) -> str:
     try:
         trechos = obter().invoke(duvida)
     except BaseNaoIndexadaError as exc:
+        if artigos_glpi is not None:
+            return _resposta_glpi(artigos_glpi)
+        if fallback_glpi is not None:
+            try:
+                artigos = fallback_glpi(duvida)
+            except Exception as fallback_exc:
+                logger.error("Falha na busca direta da base GLPI: %s", fallback_exc)
+                raise ToolException(MSG_FALHA_BUSCA) from fallback_exc
+            if not isinstance(artigos, list) or not all(
+                isinstance(artigo, dict) for artigo in artigos
+            ):
+                raise ToolException(MSG_FALHA_BUSCA)
+            return _resposta_glpi(artigos)
         raise ToolException(MSG_BASE_VAZIA) from exc
     except Exception as exc:
         logger.error("Falha ao consultar a base vetorial: %s", exc)
@@ -67,10 +105,12 @@ def _pesquisar(duvida: str, obter: Callable[[], BaseRetriever]) -> str:
 
 def criar_ferramentas_rag(
     obter: Callable[[], BaseRetriever] = obter_retriever,
+    artigos_glpi: list[dict[str, Any]] | None = None,
+    fallback_glpi: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> list[BaseTool]:
     @tool(args_schema=PesquisarBaseConhecimentoInput)
     def pesquisar_base_conhecimento(duvida: str) -> str:
-        """Pesquisa na base de conhecimento do GLPI os trechos de artigos mais relevantes.
+        """Pesquisa na base local e, sem índice, consulta o GLPI se disponível.
 
         Use para dúvidas técnicas e procedimentos, como configurar VPN, e-mail,
         Wi-Fi ou impressora. Não use para consultar chamados: para isso, use as
@@ -80,7 +120,7 @@ def criar_ferramentas_rag(
         Args:
             duvida: Dúvida do usuário, escrita como uma frase de busca.
         """
-        return _pesquisar(duvida, obter)
+        return _pesquisar(duvida, obter, artigos_glpi, fallback_glpi)
 
     pesquisar_base_conhecimento.handle_tool_error = True
     pesquisar_base_conhecimento.handle_validation_error = _mensagem_validacao
