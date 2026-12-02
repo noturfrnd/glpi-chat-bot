@@ -608,7 +608,22 @@ def add_followup(
     context: GLPIAuthContext = Depends(get_glpi_auth_context),
 ) -> Response:
     _validate_ticket_id(ticket_id)
-    return _call_glpi(context, "add_followup", ticket_id, payload.content)
+    if not context.session_id or not isinstance(context.user, dict):
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário um token de sessão válido para adicionar um comentário.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user_id = context.user.get("id")
+    if type(user_id) is not int or user_id < 1:
+        raise HTTPException(
+            status_code=401,
+            detail="A sessão autenticada não possui um usuário válido.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return _call_glpi(context, "add_followup", ticket_id, payload.content, user_id)
 
 
 @app.patch("/api/tickets/{ticket_id}")

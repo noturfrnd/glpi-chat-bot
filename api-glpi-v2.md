@@ -181,7 +181,9 @@ Confirmado ao vivo:
 - Comentar: `POST /api.php/v2/Assistance/Ticket/{id}/Timeline/Followup` com
   `{content}`. É o sub-recurso `/Followup`, não `/Timeline` direto (esse é
   só GET). **Funciona em chamados fechados** — confirmado ao vivo contra um
-  chamado com `status: Fechado`, retornou `201` normalmente.
+  chamado com `status: Fechado`, retornou `201` normalmente. Na rota da
+  aplicação `POST /api/tickets/{id}/followups`, o token de sessão é
+  obrigatório e o autor enviado ao GLPI é o usuário associado a esse token.
 - Atualizar: `PATCH /api.php/v2/Assistance/Ticket/{id}` com JSON parcial —
   confirmado com `{"name": "..."}`. O comportamento **depende do status do
   chamado**, e isso não é detalhe menor: **59% do corpus está fechado**.
