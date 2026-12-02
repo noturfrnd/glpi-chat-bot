@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator
 import httpx
 import requests
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -31,10 +31,22 @@ from src.config.pydantic import (
     UserIdentificationResponse,
     validation_bypassed,
 )
-from src.config.pydantic.chat import ChatResponse, ChatSessionResponse
+from src.config.pydantic.chat import ChatSessionResponse
 from src.config.pydantic.request import PydanticRequestValidationMiddleware
-from src.errors import GLPIConfigError, GLPIError, erro_glpi_por_status, register_error_handlers
-from src.chat_agent import generate_chat_response, generate_glpi_chat_response
+from src.errors import (
+    AppError,
+    GLPIConfigError,
+    GLPIError,
+    erro_glpi_por_status,
+    register_error_handlers,
+    sse_error_event,
+)
+from src.chat_agent import (
+    generate_chat_response,
+    stream_chat_response,
+    stream_glpi_chat_response as stream_glpi_agent_response,
+)
+from src.glpi_read_tools import criar_ferramentas_leitura
 from src.chat_memory import (
     build_session_id,
     chat_history_engine,
@@ -44,7 +56,7 @@ from src.chat_memory import (
     load_history,
     save_chat_exchange,
 )
-from src.chat_stream import stream_chat_events
+from src.chat_stream import sse_event
 from src.crud import GenericCRUD, import_cache
 from src.database import AsyncSessionLocal, CACHE_TABLES, engine, init_db
 from src.domain_service import DomainService
@@ -527,7 +539,66 @@ def create_ticket(
     payload: TicketCreateRequest,
     context: GLPIAuthContext = Depends(get_glpi_auth_context),
 ) -> Response:
-    return _call_glpi(context, "create_ticket", payload.name, payload.content)
+    if not context.session_id or not isinstance(context.user, dict):
+        raise HTTPException(
+            status_code=401,
+            detail="É necessário um token de sessão válido para criar um chamado.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    requester_id = context.user.get("id")
+    if type(requester_id) is not int or requester_id < 1:
+        raise HTTPException(
+            status_code=401,
+            detail="A sessão autenticada não possui um usuário válido.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    result = _executar_glpi(
+        context.client.create_ticket,
+        payload.name,
+        payload.content,
+    )
+    response = _proxy_response(result)
+    ticket_data = result.get("data")
+    ticket_id = ticket_data.get("id") if isinstance(ticket_data, dict) else None
+    if type(ticket_id) is not int or ticket_id < 1:
+        raise GLPIError(
+            "O chamado foi criado, mas não foi possível identificar seu ID "
+            "para associar o solicitante.",
+            codigo="GLPI_REQUERENTE_NAO_ASSOCIADO",
+        )
+
+    requester_error = (
+        f"O chamado #{ticket_id} foi criado, mas não foi possível associar "
+        "o solicitante da sessão. Verifique o chamado antes de tentar novamente."
+    )
+    try:
+        requester_result = _executar_glpi(
+            context.client.add_ticket_requester,
+            ticket_id,
+            requester_id,
+        )
+    except requests.RequestException as exc:
+        logger.exception("Falha ao associar solicitante ao chamado #%s", ticket_id)
+        raise GLPIError(
+            requester_error,
+            codigo="GLPI_REQUERENTE_NAO_ASSOCIADO",
+        ) from exc
+
+    requester_status = requester_result["status_code"]
+    if not 200 <= requester_status < 300:
+        logger.error(
+            "O GLPI criou o chamado #%s, mas falhou ao associar o solicitante (HTTP %s): %s",
+            ticket_id,
+            requester_status,
+            requester_result.get("data"),
+        )
+        raise GLPIError(
+            requester_error,
+            codigo="GLPI_REQUERENTE_NAO_ASSOCIADO",
+        )
+    return response
 
 
 @app.post("/api/tickets/{ticket_id}/followups")
@@ -605,41 +676,126 @@ async def chat_stream(
     payload: ChatRequest,
     context: GLPIAuthContext = Depends(get_glpi_auth_context),
 ) -> StreamingResponse | ChatSessionResponse:
-    """Processa a pergunta pelo GLPI e transmite a resposta por SSE."""
+    """Gera a resposta real do chat em eventos SSE."""
     if context.initial_chat_session:
         return await _identify_chat_session(payload)
+    return _stream_glpi_chat_response(payload, context)
 
-    response_data = await _prepare_agent_chat_response(payload, context)
+
+def _stream_glpi_chat_response(
+    payload: ChatRequest,
+    context: GLPIAuthContext,
+) -> StreamingResponse:
+    session_id = payload.session_id or context.session_id or str(uuid.uuid4())
+    memory_key = build_session_id(_memory_user_claims(context), session_id)
+
+    async def eventos() -> AsyncIterator[str]:
+        try:
+            memory = create_chat_memory(memory_key)
+            historico = load_history(memory)
+            resposta: list[str] = []
+            async for texto in stream_glpi_agent_response(
+                payload.message,
+                context,
+                historico,
+            ):
+                resposta.append(texto)
+                yield sse_event("token", {"text": texto})
+
+            mensagem = "".join(resposta)
+            save_chat_exchange(memory, payload.message.strip(), mensagem)
+            yield sse_event("done", {"session_id": session_id, "message": mensagem})
+        except AppError as exc:
+            yield sse_error_event(exc.mensagem, exc.codigo)
+        except ValueError as exc:
+            yield sse_error_event(str(exc), "DADOS_INVALIDOS")
+        except Exception:
+            logger.exception("Falha inesperada durante o stream do chat.")
+            yield sse_error_event("Ocorreu um erro inesperado. Tente novamente.", "ERRO_INTERNO")
+
     return StreamingResponse(
-        stream_chat_events(response_data["message"], response_data["session_id"]),
+        eventos(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
-async def _prepare_agent_chat_response(
+def _stream_chat_response(
     payload: ChatRequest,
     context: GLPIAuthContext,
-) -> dict[str, str]:
-    conversation_id = payload.session_id or context.session_id or str(uuid.uuid4())
-    try:
-        memory = create_chat_memory(
-            build_session_id(_memory_user_claims(context), conversation_id)
-        )
-        historico = load_history(memory)
-        message = await asyncio.to_thread(
-            generate_glpi_chat_response,
-            payload.message,
-            context,
-            historico,
-        )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=504, detail="O agente de IA demorou para responder.") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Não foi possível consultar o agente de IA.") from exc
+) -> StreamingResponse:
+    session_id = payload.session_id or context.session_id or str(uuid.uuid4())
+    memory_key = build_session_id(_memory_user_claims(context), session_id)
 
-    save_chat_exchange(memory, payload.message.strip(), message)
-    return {"message": message, "session_id": conversation_id}
+    async def eventos() -> AsyncIterator[str]:
+        try:
+            memory = create_chat_memory(memory_key)
+            historico = load_history(memory)
+            result = await asyncio.to_thread(
+                processar_pergunta,
+                payload.message,
+                context.client,
+            )
+            resposta: list[str] = []
+            async for texto in stream_chat_response(
+                payload.message,
+                result,
+                historico,
+                tools=criar_ferramentas_leitura(context),
+            ):
+                resposta.append(texto)
+                yield sse_event("token", {"text": texto})
+
+            mensagem = "".join(resposta)
+            save_chat_exchange(memory, result["pergunta"], mensagem)
+            yield sse_event(
+                "done",
+                {
+                    "session_id": session_id,
+                    "message": mensagem,
+                    "historico": historico,
+                    "pergunta": result["pergunta"],
+                    "palavras_chave": result["palavras_chave"],
+                    "artigos": result["artigos"],
+                    "total": result["total"],
+                },
+            )
+        except requests.Timeout:
+            yield sse_error_event(
+                "O GLPI demorou para responder à consulta de artigos.",
+                "GLPI_TIMEOUT",
+            )
+        except requests.RequestException:
+            yield sse_error_event(
+                "Não foi possível consultar os artigos no GLPI.",
+                "GLPI_ERRO_COMUNICACAO",
+            )
+        except ArticlesFetchError as exc:
+            erro = erro_glpi_por_status(exc.status_code)
+            yield sse_error_event(erro.mensagem, erro.codigo)
+        except httpx.TimeoutException:
+            yield sse_error_event(
+                "O agente de IA demorou para responder.",
+                "AGENTE_IA_TIMEOUT",
+            )
+        except httpx.HTTPError:
+            yield sse_error_event(
+                "Não foi possível consultar o agente de IA.",
+                "AGENTE_IA_ERRO_COMUNICACAO",
+            )
+        except AppError as exc:
+            yield sse_error_event(exc.mensagem, exc.codigo)
+        except ValueError as exc:
+            yield sse_error_event(str(exc), "DADOS_INVALIDOS")
+        except Exception:
+            logger.exception("Falha inesperada durante o stream do chat.")
+            yield sse_error_event("Ocorreu um erro inesperado. Tente novamente.", "ERRO_INTERNO")
+
+    return StreamingResponse(
+        eventos(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 async def _prepare_chat_response(
@@ -674,6 +830,7 @@ async def _prepare_chat_response(
             payload.message,
             result,
             historico,
+            tools=criar_ferramentas_leitura(context),
         )
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=504, detail="O agente de IA demorou para responder.") from exc
@@ -689,13 +846,16 @@ async def _prepare_chat_response(
     }
 
 
-@app.post("/api/chat", response_model=ChatResponse | ChatSessionResponse)
+@app.post("/api/chat", response_model=None)
 async def chat(
     payload: ChatRequest,
     context: GLPIAuthContext = Depends(get_glpi_auth_context),
-) -> dict[str, Any] | ChatSessionResponse:
+    accept: str | None = Header(default=None),
+) -> dict[str, Any] | ChatSessionResponse | StreamingResponse:
     if context.initial_chat_session:
         return await _identify_chat_session(payload)
+    if isinstance(accept, str) and "text/event-stream" in accept.lower():
+        return _stream_chat_response(payload, context)
     return await _prepare_chat_response(payload, context)
 
 

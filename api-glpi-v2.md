@@ -175,7 +175,9 @@ Confirmado ao vivo:
 
 - Criar chamado: `POST /api.php/v2/Assistance/Ticket` com `{name, content}`
   — corpo achatado, sem envelope `input`. Resposta: `201 Created` com
-  `{"id": ...,"href": "..."}`.
+  `{"id": ...,"href": "..."}`. Na rota da aplicação `POST /api/tickets`, o
+  token de sessão precisa ser válido; depois da criação, o usuário associado
+  a esse token é incluído como solicitante pelo sub-recurso `TeamMember`.
 - Comentar: `POST /api.php/v2/Assistance/Ticket/{id}/Timeline/Followup` com
   `{content}`. É o sub-recurso `/Followup`, não `/Timeline` direto (esse é
   só GET). **Funciona em chamados fechados** — confirmado ao vivo contra um

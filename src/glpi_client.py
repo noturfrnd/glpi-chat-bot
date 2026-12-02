@@ -277,6 +277,13 @@ class GLPIClient:
             json_body={"name": name, "content": content},
         )
 
+    def add_ticket_requester(self, ticket_id: int, user_id: int) -> Dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/api.php/v2/Assistance/Ticket/{ticket_id}/TeamMember",
+            json_body={"type": "User", "id": user_id, "role": "requester"},
+        )
+
     def add_followup(self, ticket_id: int, content: str) -> Dict[str, Any]:
         return self.request(
             "POST",

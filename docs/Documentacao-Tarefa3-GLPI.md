@@ -24,16 +24,32 @@ A estrutura FastAPI, o cliente GLPI, a emissão e renovação de tokens, os mode
 
 6. O agente LangChain recebe a pergunta, o histórico da conversa e o resultado estruturado da busca para produzir uma resposta clara em português. A resposta também preserva a pergunta, as palavras-chave, os artigos selecionados e o total. O HTML do conteúdo é convertido para texto, e cada artigo conserva seu ID e caminho de origem na API GLPI.
 
+Para perguntas sobre um chamado específico, o agente consulta o detalhe e a
+timeline do GLPI. A resposta pode usar todos os campos devolvidos no detalhe,
+incluindo descrição, status, datas, equipe e prioridade, além dos comentários e
+soluções da timeline. A consulta é limitada a chamados em que a pessoa
+autenticada consta como solicitante; acompanhamentos privados não são enviados
+ao agente. Informe o número do chamado para consultar esses dados.
+
 O histórico é recuperado do SQLite pelo `session_id` (últimas 10 mensagens) e
 devolvido em `historico`; o frontend não precisa reenviá-lo. Não há cache
 compartilhado de artigos entre usuários. Configure `LANGCHAIN_CHAT_MODEL` no
 formato `provider:model` e as credenciais exigidas pelo provedor escolhido.
 Sem essa configuração, a rota retorna HTTP 503. Somente `POST /api/chat` passa
-pelo agente; os demais endpoints REST mantêm seus contratos.
+pelo agente; `POST /api/v1/chat` usa o mesmo fluxo e envia a resposta em SSE.
+Os demais endpoints REST mantêm seus contratos.
 
 ## Interface da API
 
-Endpoint: `POST /api/chat`. O corpo utiliza JSON e o cabeçalho `Content-Type: application/json`. Para iniciar uma sessão, omita `Authorization` e envie `message` como `username` ou `username - email`. O backend procura o usuário no cache e, quando necessário, consulta a API de usuários do GLPI e atualiza o cache. Use o campo `session_token` retornado como `Authorization: Bearer <session_token>` nas próximas mensagens. Esse token identifica a sessão da aplicação; o backend usa `GLPI_USERNAME` e `GLPI_PASSWORD` para obter as credenciais de serviço exigidas nas consultas ao GLPI.
+Para iniciar uma sessão, envie uma mensagem com `username` ou `username - email`, sem `Authorization`, para `POST /api/chat` ou `POST /api/v1/chat`. A resposta inicial é JSON e contém `session_token`; use-o como `Authorization: Bearer <session_token>` nas próximas mensagens. O backend procura o usuário no cache e, quando necessário, consulta a API de usuários do GLPI e atualiza o cache. Esse token identifica a sessão da aplicação; o backend usa `GLPI_USERNAME` e `GLPI_PASSWORD` para obter as credenciais de serviço exigidas nas consultas ao GLPI.
+
+Para resposta em fluxo, envie a mesma entrada para `POST /api/v1/chat` com o
+token de sessão, ou use `POST /api/chat` com `Accept: text/event-stream`.
+Chamadas a `/api/chat` sem esse cabeçalho continuam recebendo JSON. O servidor
+envia eventos `token` com `{ "text": "..." }`, seguidos por `done` com os
+metadados e o texto final. Falhas durante a geração são informadas como evento
+`error`; validação e autenticação continuam sendo retornadas como erros HTTP
+antes da abertura do stream.
 
 ### Exemplo de entrada
 

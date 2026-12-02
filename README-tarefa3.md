@@ -2,7 +2,12 @@
 
 A tarefa recebe uma pergunta, consulta até três artigos relevantes no GLPI e
 usa um agente LangChain para produzir uma resposta clara. O endpoint é
-`POST /api/chat`.
+`POST /api/chat`. Para receber os trechos da resposta em SSE, use
+`POST /api/v1/chat` com o token de sessão no cabeçalho `Authorization`.
+
+Na primeira mensagem, envie o username (ou `username - email`) sem token para
+`/api/chat` ou `/api/v1/chat`; a resposta inicial será JSON com o token da
+sessão. Use esse token nas mensagens seguintes.
 
 Esta cópia está na branch `feat/tarefa3-processamento-perguntas`, baseada na
 atualização `cd2572a` da `main` e na contribuição anterior de busca de artigos.
@@ -23,6 +28,8 @@ veja o [registro de validação](VALIDACAO-tarefa3.md).
 - Extração local de palavras-chave, sem repetição e na ordem da pergunta; normalização de acentos, maiúsculas, `e-mail/email` e `wi-fi/wi fi/wifi`; remoção de saudações e termos conversacionais.
 - Primeira mensagem sem Bearer com `username` ou `username - email`: busca a conta em `cache_users` (o username precisa ser único se o e-mail não for enviado) e emite um token local de sessão. O token identifica a sessão e é exigido nas rotas protegidas, mas não comprova a identidade nem é enviado ao GLPI; o backend usa as credenciais configuradas no servidor para obter o JWT de serviço.
 - Retorno com uma mensagem clara redigida pelo agente LangChain, além da pergunta, palavras-chave, artigos e quantidade. A ordenação considera título, conteúdo e plataforma indicada, como Windows ou macOS.
+- Quando a base vetorial ainda não está indexada, a ferramenta de busca usa os artigos já consultados diretamente no GLPI para responder à pergunta.
+- Consultas de chamados específicos: o agente pode informar todos os campos do chamado e o histórico de comentários/soluções, quando a pessoa autenticada é a solicitante. Acompanhamentos marcados como privados não são incluídos.
 - Tratamento de identificação ausente ou inválida, entrada inválida e falhas na consulta ao GLPI.
 
 O agente recebe a pergunta e o histórico recuperado do SQLite, separado por

@@ -94,8 +94,8 @@ class ChatAPITests(unittest.TestCase):
         session_store.clear()
         self.addCleanup(session_store.clear)
 
-        def explain_results(question, result, history):
-            del question, history
+        def explain_results(question, result, history, *, tools=None):
+            del question, history, tools
             articles = result["artigos"]
             if not articles:
                 return "Não encontrei artigos para esta pergunta."
@@ -147,6 +147,8 @@ class ChatAPITests(unittest.TestCase):
         self.agent.assert_called_once()
         self.assertEqual(self.agent.call_args.args[0], question)
         self.assertEqual(self.agent.call_args.args[1]["artigos"][0]["id"], 1)
+        tool_names = {tool.name for tool in self.agent.call_args.kwargs["tools"]}
+        self.assertIn("consultar_status_chamado", tool_names)
 
     def test_invalid_message_is_rejected_before_glpi_query(self):
         for payload in (

@@ -1,6 +1,6 @@
-"""Formata a resposta do chat como eventos SSE.
+"""Helpers para formatar respostas do chat como eventos SSE.
 
-Eventos enviados ao cliente (nomes provisórios, a confirmar com o front):
+Eventos enviados ao cliente:
     token  -> {"text": "<pedaço da resposta>"}
     done   -> {"session_id": "<id>"}   (fim normal)
 """

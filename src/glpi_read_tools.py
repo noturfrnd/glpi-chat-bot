@@ -186,18 +186,34 @@ def _consultar_status_chamado(context: ContextoGLPI, ticket_id: int) -> str:
     if user_id is None:
         raise ToolException("Não foi possível identificar o usuário autenticado.")
 
-    data = _executar_consulta(
+    chamado = _executar_consulta(
         lambda: context.client.ticket_detail(ticket_id),
         mensagem_sem_acesso=MSG_CHAMADO_NAO_ENCONTRADO,
     )
-    if not isinstance(data, dict):
+    if not isinstance(chamado, dict):
         raise ToolException(MSG_RESPOSTA_INESPERADA)
-    if not _is_ticket_user(data, user_id):
+    if not _is_ticket_user(chamado, user_id):
         raise ToolException(MSG_CHAMADO_NAO_ENCONTRADO)
 
-    resumo = _resumo_chamado(data)
-    resumo["id"] = resumo["id"] or ticket_id
-    return json.dumps(resumo, ensure_ascii=False)
+    historico = _executar_consulta(lambda: context.client.ticket_timeline(ticket_id))
+    if not isinstance(historico, list) or not all(
+        isinstance(item, dict) for item in historico
+    ):
+        raise ToolException(MSG_RESPOSTA_INESPERADA)
+    historico_visivel = [
+        item
+        for item in historico
+        if not (
+            item.get("type") == "Followup"
+            and isinstance(item.get("item"), dict)
+            and item["item"].get("is_private") is True
+        )
+    ]
+
+    return json.dumps(
+        {"chamado": chamado, "historico": historico_visivel},
+        ensure_ascii=False,
+    )
 
 
 def criar_ferramentas_leitura(context: ContextoGLPI) -> list[BaseTool]:
@@ -225,12 +241,13 @@ def criar_ferramentas_leitura(context: ContextoGLPI) -> list[BaseTool]:
 
     @tool(args_schema=ConsultarStatusChamadoInput)
     def consultar_status_chamado(ticket_id: int) -> str:
-        """Consulta o status atual de um chamado específico no GLPI.
+        """Consulta todos os dados e o histórico de um chamado específico no GLPI.
 
-        Use somente depois de ter o número do chamado, quando o usuário pedir seu
-        status, andamento ou situação. Não invente um status e não use esta
-        ferramenta para listar vários chamados: para isso, use
-        ``buscar_meus_chamados_ativos``.
+        Use quando o usuário pedir o status, andamento, descrição, comentários,
+        histórico ou outros dados de um chamado e tiver informado seu número.
+        Retorna todos os campos do chamado e os itens da timeline, incluindo
+        comentários e soluções. Não invente dados e não use esta ferramenta
+        para listar vários chamados: para isso, use ``buscar_meus_chamados_ativos``.
 
         Args:
             ticket_id: Número (ID) do chamado informado pelo usuário.

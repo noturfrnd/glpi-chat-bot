@@ -156,6 +156,80 @@ class FerramentaTests(RagBase):
 
         self.assertIn("ainda não foi indexada", resposta)
 
+    def test_tool_uses_direct_glpi_results_when_index_is_missing(self):
+        artigos_glpi = [
+            {
+                "id": 8,
+                "titulo": "Configurar VPN",
+                "fonte_api": "/api.php/v2/Knowledgebase/Article/8",
+                "conteudo": "Configure a conexão VPN.",
+            }
+        ]
+
+        resposta = json.loads(
+            criar_ferramentas_rag(artigos_glpi=artigos_glpi)[0].invoke(
+                {"duvida": "como configurar vpn"}
+            )
+        )
+
+        self.assertEqual(
+            resposta,
+            {
+                "total": 1,
+                "trechos": [
+                    {
+                        "artigo_id": 8,
+                        "titulo": "Configurar VPN",
+                        "fonte_api": "/api.php/v2/Knowledgebase/Article/8",
+                        "conteudo": "Configure a conexão VPN.",
+                    }
+                ],
+            },
+        )
+
+    def test_tool_fetches_direct_glpi_results_when_index_is_missing(self):
+        calls = []
+        articles = [
+            {
+                "id": 9,
+                "titulo": "Acesso VPN",
+                "fonte_api": "/api.php/v2/Knowledgebase/Article/9",
+                "conteudo": "Etapas para conectar à VPN.",
+            }
+        ]
+
+        def fetch_from_glpi(question):
+            calls.append(question)
+            return articles
+
+        result = json.loads(
+            criar_ferramentas_rag(fallback_glpi=fetch_from_glpi)[0].invoke(
+                {"duvida": "como configurar vpn"}
+            )
+        )
+
+        self.assertEqual(calls, ["como configurar vpn"])
+        self.assertEqual(result["trechos"][0]["artigo_id"], 9)
+
+    def test_tool_does_not_use_glpi_fallback_for_other_index_errors(self):
+        def index_quebrado():
+            raise RuntimeError("falha no banco")
+
+        resposta = criar_ferramentas_rag(
+            index_quebrado,
+            artigos_glpi=[
+                {
+                    "id": 8,
+                    "titulo": "Configurar VPN",
+                    "fonte_api": "/api.php/v2/Knowledgebase/Article/8",
+                    "conteudo": "Configure a conexão VPN.",
+                }
+            ],
+        )[0].invoke({"duvida": "como configurar vpn"})
+
+        self.assertIn("Não foi possível pesquisar", resposta)
+        self.assertNotIn("Configurar VPN", resposta)
+
     def test_tool_hides_internal_errors(self):
         def quebrado():
             raise RuntimeError("segredo-interno")

@@ -57,16 +57,17 @@ class ChatMemoryTests(unittest.TestCase):
 
                     restored_memory = create_chat_memory("user-7:conversation-3")
                     history = load_history(restored_memory)
-                    other_session_history = create_chat_memory(
-                        "user-7:conversation-4"
+                    other_session_history = load_history(
+                        create_chat_memory("user-7:conversation-4")
                     )
-                    other_session_history = load_history(other_session_history)
             finally:
                 test_engine.dispose()
 
         self.assertEqual(len(history), 10)
-        self.assertEqual(history[0]["content"], "user message 1")
-        self.assertEqual(history[-1]["content"], "assistant message 5")
+        self.assertEqual(history[0], {"role": "user", "content": "user message 1"})
+        self.assertEqual(
+            history[-1], {"role": "assistant", "content": "assistant message 5"}
+        )
         self.assertEqual(other_session_history, [])
 
     def test_lists_all_conversations_isolated_by_user(self):
