@@ -26,9 +26,9 @@ class ChatResponse(BaseModel):
     session_id: str
     historico: list[HistoryMessage]
     pergunta: str
-    palavras_chave: list[str]
-    artigos: list[ArticleResult]
-    total: int
+    palavras_chave: list[str] = Field(default_factory=list)
+    artigos: list[ArticleResult] = Field(default_factory=list)
+    total: int = 0
 
 
 class ChatSessionResponse(BaseModel):
