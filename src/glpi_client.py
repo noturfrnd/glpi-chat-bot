@@ -9,6 +9,25 @@ load_dotenv()
 TICKET_CLOSED_STATUS = 6
 
 
+def _numeric_user_id(value: Any) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and value.isdigit() and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _ticket_involves_user(ticket: Any, user_id: int) -> bool:
+    team = ticket.get("team") if isinstance(ticket, dict) else None
+    return isinstance(team, list) and any(
+        isinstance(member, dict)
+        and member.get("role") in {"requester", "assigned", "observer"}
+        and member.get("type", "User") == "User"
+        and _numeric_user_id(member.get("id")) == user_id
+        for member in team
+    )
+
+
 class GLPIClient:
     """Cliente base para a API v2 do GLPI."""
 
@@ -168,13 +187,7 @@ class GLPIClient:
                 raise ValueError("Resposta inesperada da API GLPI.")
 
             for ticket in tickets:
-                team = ticket.get("team") or []
-
-                if any(
-                    member.get("id") == user_id
-                    and member.get("role") == "requester"
-                    for member in team
-                ):
+                if _ticket_involves_user(ticket, user_id):
                     tickets_usuario.append(ticket)
 
             if len(tickets) < limit or not tickets:

@@ -1,7 +1,9 @@
-"""CRUD genérico para os registros importados do cache local do GLPI."""
+"""CRUD genérico para o cache do GLPI, sessões, logs de uso e métricas."""
 
+import hashlib
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,10 @@ from src.database import (
     AsyncSessionLocal,
     CACHE_DOMAINS,
     CACHE_TABLES,
+    Metric,
     PROJECT_ROOT,
+    UsageLog,
+    UserSession,
 )
 
 CACHE_FILE = PROJECT_ROOT / "data" / "glpi_cache.json"
@@ -170,3 +175,163 @@ async def import_cache(
         await session.commit()
 
     return imported_count
+
+
+class UserSessionCRUD:
+    """Operações de banco para a tabela users_sessions (metadados de sessões e mapeamento JWT-conversa)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    @staticmethod
+    def hash_jwt(jwt_token: str) -> str:
+        return hashlib.sha256(jwt_token.encode("utf-8")).hexdigest()
+
+    async def create_session(
+        self,
+        jwt_token: str,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        expires_at: datetime | None = None,
+    ) -> UserSession:
+        jwt_hash = self.hash_jwt(jwt_token)
+        user_session = UserSession(
+            jwt_token=jwt_token,
+            jwt_hash=jwt_hash,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            session_metadata=metadata,
+            expires_at=expires_at,
+        )
+        self.session.add(user_session)
+        await self.session.commit()
+        await self.session.refresh(user_session)
+        return user_session
+
+    async def get_by_jwt(self, jwt_token: str) -> list[UserSession]:
+        jwt_hash = self.hash_jwt(jwt_token)
+        result = await self.session.scalars(
+            select(UserSession).where(
+                UserSession.jwt_hash == jwt_hash,
+                UserSession.is_active == True,
+            )
+        )
+        return list(result.all())
+
+    async def get_by_conversation_id(self, conversation_id: str) -> UserSession | None:
+        result = await self.session.scalars(
+            select(UserSession).where(
+                UserSession.conversation_id == conversation_id,
+                UserSession.is_active == True,
+            )
+        )
+        return result.first()
+
+    async def get_conversation_ids_by_jwt(self, jwt_token: str) -> list[str]:
+        sessions = await self.get_by_jwt(jwt_token)
+        return [s.conversation_id for s in sessions]
+
+    async def deactivate_session(self, conversation_id: str) -> bool:
+        session = await self.get_by_conversation_id(conversation_id)
+        if session is None:
+            return False
+        session.is_active = False
+        await self.session.commit()
+        return True
+
+
+class UsageLogCRUD:
+    """Operações de banco para registro e consulta de logs de uso."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def log(
+        self,
+        endpoint: str,
+        method: str,
+        *,
+        user_id: str | None = None,
+        conversation_id: str | None = None,
+        status_code: int | None = None,
+        response_time_ms: float | None = None,
+        tokens_used: int | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> UsageLog:
+        log_entry = UsageLog(
+            endpoint=endpoint,
+            method=method,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            status_code=status_code,
+            response_time_ms=response_time_ms,
+            tokens_used=tokens_used,
+            details=details,
+        )
+        self.session.add(log_entry)
+        await self.session.commit()
+        await self.session.refresh(log_entry)
+        return log_entry
+
+    async def list_logs(
+        self,
+        *,
+        user_id: str | None = None,
+        conversation_id: str | None = None,
+        endpoint: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[UsageLog]:
+        query = select(UsageLog)
+        if user_id:
+            query = query.where(UsageLog.user_id == user_id)
+        if conversation_id:
+            query = query.where(UsageLog.conversation_id == conversation_id)
+        if endpoint:
+            query = query.where(UsageLog.endpoint == endpoint)
+        query = query.order_by(UsageLog.created_at.desc()).offset(offset).limit(limit)
+        result = await self.session.scalars(query)
+        return list(result.all())
+
+
+class MetricCRUD:
+    """Operações de banco para registro e consulta de métricas."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def record(
+        self,
+        name: str,
+        value: float,
+        *,
+        metric_type: str = "counter",
+        labels: dict[str, Any] | None = None,
+    ) -> Metric:
+        metric = Metric(
+            name=name,
+            value=value,
+            metric_type=metric_type,
+            labels=labels,
+        )
+        self.session.add(metric)
+        await self.session.commit()
+        await self.session.refresh(metric)
+        return metric
+
+    async def get_metrics(
+        self,
+        name: str | None = None,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Metric]:
+        query = select(Metric)
+        if name:
+            query = query.where(Metric.name == name)
+        query = query.order_by(Metric.timestamp.desc()).offset(offset).limit(limit)
+        result = await self.session.scalars(query)
+        return list(result.all())
+

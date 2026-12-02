@@ -28,8 +28,20 @@ class IdentifiedUserData(BaseModel):
     is_active: bool = True
 
 
+class HistoryMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ConversationHistory(BaseModel):
+    session_id: str
+    title: str
+    messages: list[HistoryMessage]
+
+
 class UserIdentificationResponse(BaseModel):
     success: bool = True
     message: str
     session_id: str
     user: IdentifiedUserData
+    conversations: list[ConversationHistory] = Field(default_factory=list)
