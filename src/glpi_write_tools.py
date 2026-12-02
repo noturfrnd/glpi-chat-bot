@@ -192,7 +192,7 @@ def _executar_acao(
 def _adicionar_comentario(context: ContextoGLPI, ticket_id: int, mensagem: str) -> str:
     def acao(_: dict[str, Any], user_id: str) -> str:
         _checar_escrita(
-            context.client.add_followup(ticket_id, mensagem.strip(), user_id)
+            context.client.add_followup(ticket_id, mensagem.strip(), int(user_id))
         )
         logger.info("Comentário adicionado ao chamado %s pela ferramenta do agente.", ticket_id)
         return f"Comentário adicionado ao chamado #{ticket_id}."

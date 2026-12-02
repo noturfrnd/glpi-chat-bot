@@ -57,11 +57,11 @@ from src.chat_memory import (
     save_chat_exchange,
 )
 from src.chat_stream import sse_event
+from src.knowledge_service import ArticlesFetchError, processar_pergunta
 from src.crud import GenericCRUD, import_cache
 from src.database import AsyncSessionLocal, CACHE_TABLES, engine, init_db
 from src.domain_service import DomainService
 from src.glpi_client import GLPIClient
-from src.knowledge_service import ArticlesFetchError, processar_pergunta
 from src.session_store import session_store
 
 logger = logging.getLogger("glpi_chat_bot")
@@ -679,12 +679,14 @@ def list_users(
 ) -> Response:
     return _call_glpi(context, "users", start=pagination.start, limit=pagination.limit)
 
+
 def _memory_user_claims(context: GLPIAuthContext) -> dict[str, Any]:
     claims = context.jwt_claims
     if isinstance(claims, dict) and str(claims.get("sub") or "").strip():
         return claims
     token = getattr(context.client, "access_token", None) or "anonymous"
-    return {"sub": hashlib.sha256(token.encode()).hexdigest()[:32]} 
+    return {"sub": hashlib.sha256(token.encode()).hexdigest()[:32]}
+
 
 @app.post("/api/v1/chat", response_model=None)
 async def chat_stream(
@@ -829,13 +831,26 @@ async def _prepare_chat_response(
             context.client,
         )
     except requests.Timeout as exc:
-        raise HTTPException(status_code=504, detail="O GLPI demorou para responder à consulta de artigos.") from exc
+        raise HTTPException(
+            status_code=504,
+            detail="O GLPI demorou para responder à consulta.",
+        ) from exc
+
     except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="Não foi possível consultar os artigos no GLPI.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Não foi possível consultar o GLPI.",
+        ) from exc
+
     except ArticlesFetchError as exc:
         status_code = exc.status_code if exc.status_code in {401, 403, 429} else 502
         headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
-        raise HTTPException(status_code=status_code, detail=str(exc), headers=headers) from exc
+        raise HTTPException(
+            status_code=status_code,
+            detail=str(exc),
+            headers=headers,
+        ) from exc
+
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
