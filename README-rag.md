@@ -32,3 +32,6 @@ Ao trocar de modelo, rode `indexar` de novo: os vetores antigos têm outra dimen
 - A base vetorial é compartilhada por todos os usuários. Indexe com uma conta de serviço que veja apenas artigos públicos.
 - Se a base não foi indexada, a ferramenta avisa o agente em vez de falhar.
 - O arquivo `vector_store.db` é ignorado pelo Git (`*.db`).
+
+Para a documentação completa dos provedores, prompts, ferramentas e histórico,
+consulte [Documentação das APIs e modelos de IA](docs/Documentacao-IA.md).
